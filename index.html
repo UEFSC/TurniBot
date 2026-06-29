@@ -126,15 +126,10 @@ a{color:#5BB8F5}
 ═══════════════════════════════════════════════════════════════*/
 
 /* ═══ CONFIGURACIÓN FIREBASE ═══ */
-/* ⚠️ ACCIÓN REQUERIDA: sustituir por la Database URL real del proyecto
-   Firebase "turnibot-cg" que debes crear (ver guía entregada aparte).
-   Formato nuevo (regiones distintas a us-central1): https://<PROYECTO>-default-rtdb.<REGION>.firebasedatabase.app
-   Formato legacy (us-central1): https://<PROYECTO>-default-rtdb.firebaseio.com */
-var FB_URL="https://REEMPLAZAR-CON-TU-PROYECTO-default-rtdb.firebaseio.com";
-var FB_URL="https://turnibot-cg-default-rtdb.firebaseio.com/";
+var FB_URL="https://turnibot-cg-default-rtdb.firebaseio.com";
 
 /* ═══ CONFIGURACIÓN PROXY (Cloudflare Worker dedicado a TurniBot, separado del de NPT) ═══ */
-var TURNIBOT_PROXY_ENDPOINT="https://REEMPLAZAR-CON-TU-WORKER.workers.dev";
+var TURNIBOT_PROXY_ENDPOINT="https://turnibotapp.cesargodoyia25.workers.dev";
 
 /* ═══ DATOS DE INSTITUCIONES ECUADOR ═══ */
 var IES_SUPERIOR={
@@ -202,8 +197,8 @@ var GRAD="linear-gradient(90deg,#C04B20,#E55A2B,#F47B52)";
 var MIN_WORDS=30;
 var MAX_MONTHLY=35;
 var ADMIN_KEY="TurniGC17.*";
-var API_MODEL="claude-sonnet-4-20250514";
-/* La URL de la API de Anthropic y la clave viven SOLO en el Worker (Cloudflare secret), nunca en este HTML. */
+var API_MODEL="gemini-2.5-flash";
+/* La clave de Google AI Studio vive SOLO en el Worker (Cloudflare secret), nunca en este HTML. */
 
 /* ═══ ESTADO GLOBAL ═══ */
 var S={
@@ -383,10 +378,13 @@ function callAPI(payload,myCallId,maxTries){
   }return go();
 }
 function extractText(data){
-  if(!data||!Array.isArray(data.content))return{text:"",searches:0};
-  var searches=data.content.filter(function(b){return b.type==="server_tool_use"&&b.name==="web_search";}).length;
-  if(searches>0)addLog("🔍 "+searches+" búsqueda(s) web ejecutadas","ok");
-  var text=data.content.filter(function(b){return b.type==="text"&&b.text;}).map(function(b){return b.text;}).join("");
+  if(!data||!Array.isArray(data.candidates)||!data.candidates[0])return{text:"",searches:0};
+  var cand=data.candidates[0];
+  var parts=(cand.content&&cand.content.parts)||[];
+  var text=parts.filter(function(p){return p.text;}).map(function(p){return p.text;}).join("");
+  var gm=cand.groundingMetadata||{};
+  var searches=Array.isArray(gm.webSearchQueries)?gm.webSearchQueries.length:0;
+  if(searches>0)addLog("🔍 "+searches+" búsqueda(s) web ejecutadas (Gemini grounding)","ok");
   return{text,searches};
 }
 
@@ -396,14 +394,14 @@ function buildFallback(clean,reason){
   return{similarityIndex:si,originalityScore:100-si,similarityCategory:si<25?"Baja":si<50?"Moderada":si<75?"Alta":"Muy alta",colorBand:si<25?"verde":si<50?"amarillo":"naranja",internetMatches:Math.round(si*.4),publicationsMatches:Math.round(si*.32),studentPapersMatches:Math.round(si*.16),commonplaceText:Math.min(40,hits.length*3),paraphrasingDetected:ng>0.09,selfPlagiarismRisk:false,searchesPerformed:0,sourcesChecked:[],detectedFragments:[],wordLevelMatches:[],plagiarismSummary:"⚠ Análisis heurístico local — API no disponible. "+(reason||""),recommendation:"Reintente cuando la API esté accesible.",citationAnalysis:{detectedStyle:"No determinado",styleConfidence:0,totalCitations:0,referencesFound:0,citationDetails:[],orphanReferences:[],generalIssues:reason||"",citationSummary:""}};
 }
 
-var SYS_PROMPT=`Eres TurniBot.CG v9.0 — analizador de originalidad académica. Usa web_search para detectar plagio con mínimo 15 búsquedas (Scholar, SciELO, Dialnet, Redalyc, Internet, Wikipedia, ResearchGate, JSTOR, PubMed, arXiv, Latindex, repositorios .edu.ec).
+var SYS_PROMPT=`Eres TurniBot.CG v9.0 — analizador de originalidad académica. Usa tu capacidad de búsqueda en Google para detectar plagio con mínimo 15 búsquedas (Scholar, SciELO, Dialnet, Redalyc, Internet, Wikipedia, ResearchGate, JSTOR, PubMed, arXiv, Latindex, repositorios .edu.ec).
 Responde SOLO con JSON válido sin markdown:
 {"similarityIndex":0,"originalityScore":100,"similarityCategory":"Baja","colorBand":"verde","internetMatches":0,"publicationsMatches":0,"studentPapersMatches":0,"commonplaceText":0,"paraphrasingDetected":false,"selfPlagiarismRisk":false,"searchesPerformed":0,"sourcesChecked":[],"detectedFragments":[{"fragment":"","sourceTitle":"","sourceAuthor":"","sourceCategory":"internet","sourceURL":"","sourceDomain":"","sourceYear":"","similarityPct":0,"matchType":"exacta","justification":"","academicRisk":"bajo","recommendation":"","foundViaSearch":""}],"wordLevelMatches":[{"fragment":"","startHint":"","sourceURL":"","sourceTitle":"","similarityPct":0,"category":"internet"}],"plagiarismSummary":"","recommendation":"","citationAnalysis":{"detectedStyle":"APA 7","styleConfidence":0,"totalCitations":0,"referencesFound":0,"citationDetails":[],"orphanReferences":[],"generalIssues":"","citationSummary":""}}`;
 
 function runClaudeSearch(text,flt,myCallId,onProg,cb){
   var clean=applyFlt(text,flt||{});var frag=clean.length>9000?clean.slice(0,9000):clean;
   onProg("🌐 Búsqueda web (mín. 15 búsquedas)…",20);addLog("🔍 Protocolo v9: 5 fases","run");
-  var payload={model:API_MODEL,max_tokens:8192,system:SYS_PROMPT,tools:[{"type":"web_search_20250305","name":"web_search"}],messages:[{role:"user",content:"Ejecuta el protocolo completo de búsqueda (mín. 15 web_search). SOLO JSON:\n\n"+frag}]};
+  var payload={system:SYS_PROMPT,userText:"Ejecuta el protocolo completo de búsqueda (mín. 15 búsquedas). SOLO JSON:\n\n"+frag,maxOutputTokens:8192};
   callAPI(payload,myCallId,9).then(function(d){
     if(S.callId!==myCallId)return;onProg("📊 Procesando…",90);
     var ex=extractText(d);var raw=ex.text.replace(/```(?:json)?[\s\S]*?```/g,function(m){return m.replace(/```(?:json)?/g,"").replace(/```/g,"").trim();}).trim();
@@ -1032,7 +1030,7 @@ function buildTabPlag(){
   var frag=document.createDocumentFragment();var ns=S.plagR.searchesPerformed||0;var isFb=ns===0;
   var banner=el("div",{style:{background:isFb?"rgba(255,152,0,.08)":"linear-gradient(135deg,rgba(67,160,71,.1),rgba(74,144,217,.07))",border:"1.5px solid "+(isFb?"rgba(255,152,0,.35)":"rgba(67,160,71,.35)"),borderRadius:"11px",padding:"12px 16px",marginBottom:"12px"}});
   banner.appendChild(el("div",{style:{fontWeight:"800",color:isFb?"#FFB74D":"#66BB6A",fontSize:"13px",marginBottom:"3px"}},(isFb?"⚠ Modo heurístico local":"✅ Búsqueda web completada — "+ns+" búsquedas")));
-  banner.appendChild(el("div",{style:{fontSize:"11px",color:"#9BBDD8",marginBottom:"8px"}},isFb?"API no disponible. Reconecte y reintente.":"Motor: "+API_MODEL+" · web_search_20250305 · 5 fases · URLs verificadas"));
+  banner.appendChild(el("div",{style:{fontSize:"11px",color:"#9BBDD8",marginBottom:"8px"}},isFb?"API no disponible. Reconecte y reintente.":"Motor: "+API_MODEL+" · Grounding con Google Search · 5 fases · URLs verificadas"));
   if(!isFb){var srcT=el("div",{style:{display:"flex",flexWrap:"wrap",gap:"4px"}});["Internet","Scholar","SciELO","Dialnet","Redalyc","Wikipedia","ResearchGate","JSTOR","PubMed","arXiv","Latindex","Repos. .edu.ec"].forEach(function(s){srcT.appendChild(pill(s,"#5BB8F5","rgba(74,144,217,.12)"));});banner.appendChild(srcT);}
   frag.appendChild(banner);
   var grid=el("div",{style:{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(240px,1fr))",gap:"11px",marginBottom:"12px"}});
