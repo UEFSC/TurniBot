@@ -195,7 +195,8 @@ var UE_LIST=[
 var AUTHOR="Mgt. César Godoy R.", PRODUCT="TurniBot.CG", VER="9.0.0";
 var GRAD="linear-gradient(90deg,#C04B20,#E55A2B,#F47B52)";
 var MIN_WORDS=30;
-var MAX_MONTHLY=35;
+var MAX_MONTHLY=20;
+var MAX_DAILY=5;
 var ADMIN_KEY="TurniGC17.*";
 var API_MODEL="gemini-2.5-flash";
 /* La clave de Google AI Studio vive SOLO en el Worker (Cloudflare secret), nunca en este HTML. */
@@ -252,10 +253,10 @@ function loginUser(cedula,email,cb){
     if(!data){
       if(S.modoUso==="personal"){
         /* Autorregistro: modo Personal no requiere aprobación del administrador */
-        var nuevo={cedula:cedula,email:email,modoUso:"personal",estado:"activo",fecha_registro:new Date().toISOString(),revisiones_mes:{}};
+        var nuevo={cedula:cedula,email:email,modoUso:"personal",estado:"activo",fecha_registro:new Date().toISOString(),revisiones_mes:{},revisiones_dia:{}};
         fbSet("/usuarios/"+cedula,nuevo,function(errSet){
           if(errSet){cb({ok:false,msg:"Error al crear su registro. Intente nuevamente."});return;}
-          cb({ok:true,data:nuevo,revMes:0});
+          cb({ok:true,data:nuevo,revMes:0,revDia:0});
         });
         return;
       }
@@ -264,20 +265,31 @@ function loginUser(cedula,email,cb){
     if(data.estado!=="activo"){
       cb({ok:false,msg:"Su cuenta está inactiva u observada: "+(data.observacion||"")});return;
     }
-    /* Verificar mes */
+    /* Verificar mes y día */
     var mes=new Date().toISOString().slice(0,7);
+    var dia=new Date().toISOString().slice(0,10);
     var revMes=(data.revisiones_mes&&data.revisiones_mes[mes])||0;
+    var revDia=(data.revisiones_dia&&data.revisiones_dia[dia])||0;
     if(revMes>=MAX_MONTHLY){
       cb({ok:false,msg:"Ha alcanzado el límite de "+MAX_MONTHLY+" revisiones mensuales."});return;
     }
-    cb({ok:true,data:data,revMes:revMes});
+    if(revDia>=MAX_DAILY){
+      cb({ok:false,msg:"Ha alcanzado el límite de "+MAX_DAILY+" revisiones diarias. Intente nuevamente mañana."});return;
+    }
+    cb({ok:true,data:data,revMes:revMes,revDia:revDia});
   });
 }
 function incrementarRevision(cedula,cb){
   var mes=new Date().toISOString().slice(0,7);
-  fbGet("/usuarios/"+cedula+"/revisiones_mes/"+mes,function(err,val){
-    var n=(val||0)+1;
-    fbSet("/usuarios/"+cedula+"/revisiones_mes/"+mes,n,cb);
+  var dia=new Date().toISOString().slice(0,10);
+  fbGet("/usuarios/"+cedula+"/revisiones_mes/"+mes,function(err,valMes){
+    var nMes=(valMes||0)+1;
+    fbSet("/usuarios/"+cedula+"/revisiones_mes/"+mes,nMes,function(){
+      fbGet("/usuarios/"+cedula+"/revisiones_dia/"+dia,function(err2,valDia){
+        var nDia=(valDia||0)+1;
+        fbSet("/usuarios/"+cedula+"/revisiones_dia/"+dia,nDia,function(){cb(nMes,nDia);});
+      });
+    });
   });
 }
 
@@ -693,9 +705,9 @@ function doLogin(){
   loginUser(S.cedula,S.emailInput,function(res){
     S.authLoading=false;
     if(!res.ok){S.authErr=res.msg;rerender();return;}
-    S.userData=res.data;S.revMes=res.revMes;
+    S.userData=res.data;S.revMes=res.revMes;S.revDia=res.revDia||0;
     S.view="app";S.logs=[];
-    addLog("🔓 Sesión: "+S.cedula+" · "+S.revMes+"/"+MAX_MONTHLY+" rev. este mes","ok");
+    addLog("🔓 Sesión: "+S.cedula+" · "+S.revMes+"/"+MAX_MONTHLY+" rev. mes · "+S.revDia+"/"+MAX_DAILY+" rev. hoy","ok");
     rerender();
   });
 }
@@ -863,8 +875,9 @@ function buildAppHeader(){
   hdr.appendChild(el("div",{style:{display:"flex",alignItems:"center",gap:"9px",flexShrink:"0"}},[el("div",{style:{width:"40px",height:"40px",borderRadius:"10px",background:GRAD,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"19px"}},"🔬"),el("div",null,[el("div",{style:{fontSize:"16px",fontWeight:"900",background:GRAD,WebkitBackgroundClip:"text",WebkitTextFillColor:"transparent"}},PRODUCT+" v"+VER),el("div",{style:{fontSize:"9px",color:"#5A8AAA"}},"por "+AUTHOR)])]));
   var info=el("div",{style:{flex:"1",minWidth:"120px"}});
   var revRestantes=MAX_MONTHLY-S.revMes;
+  var revRestantesDia=MAX_DAILY-(S.revDia||0);
   info.appendChild(el("div",{style:{fontSize:"11px",fontWeight:"700",color:"#D8E8F4"}},isPersonal?("👤 Uso personal · "+S.emailInput):(u.nombres||S.nombres)+" "+(u.apellidos||S.apellidos)));
-  info.appendChild(el("div",{style:{display:"flex",gap:"5px",flexWrap:"wrap",marginTop:"3px"}},[pill("🔑 "+S.cedula,"#5A8AAA"),pill("📧 "+S.emailInput,"#5A8AAA"),pill("📊 "+S.revMes+"/"+MAX_MONTHLY+" este mes",revRestantes<=5?"#FFA726":revRestantes<=10?"#FFA726":"#66BB6A")]));
+  info.appendChild(el("div",{style:{display:"flex",gap:"5px",flexWrap:"wrap",marginTop:"3px"}},[pill("🔑 "+S.cedula,"#5A8AAA"),pill("📧 "+S.emailInput,"#5A8AAA"),pill("📊 "+S.revMes+"/"+MAX_MONTHLY+" este mes",revRestantes<=5?"#FFA726":revRestantes<=10?"#FFA726":"#66BB6A"),pill("📅 "+(S.revDia||0)+"/"+MAX_DAILY+" hoy",revRestantesDia<=1?"#FFA726":"#66BB6A")]));
   if(!isPersonal&&S.instNombre)info.appendChild(el("div",{style:{fontSize:"10px",color:"#5A8AAA",marginTop:"3px"}},"🏛 "+S.instNombre));
   hdr.appendChild(info);
   var btns=el("div",{style:{display:"flex",gap:"6px",alignItems:"center",flexWrap:"wrap"}});
@@ -1097,6 +1110,8 @@ function buildTabHuman(){
 /* ═══ FLUJO PRINCIPAL ═══ */
 function runAnalysis(){
   var txt=S.inputText;if(!txt||getWords(txt).length<MIN_WORDS)return;
+  if((S.revDia||0)>=MAX_DAILY){S.apiErr="Ha alcanzado el límite de "+MAX_DAILY+" revisiones diarias. Intente nuevamente mañana.";rerender();return;}
+  if((S.revMes||0)>=MAX_MONTHLY){S.apiErr="Ha alcanzado el límite de "+MAX_MONTHLY+" revisiones mensuales.";rerender();return;}
   clearAutoTimer();S.callId++;var myCallId=S.callId;
   S.stage="analyzing";S.aiR=null;S.plagR=null;S.humInfo=null;S.humAiR=null;S.progressMsg="🧠 Calculando métricas IA…";S.progressPct=8;S.apiRetries=0;S.logs=[];S.apiErr="";S.emailSent=false;
   if(!S.docAST)S.docAST=parseAST(txt);
@@ -1132,7 +1147,7 @@ function finish(txt,a,p,hum,callId){
   addLog("🏁 Análisis completado","ok");
   S.stage="done";S.tab="ai";S.progressMsg="";S.progressPct=100;S.btnReady=false;
   /* Incrementar contador en Firebase */
-  incrementarRevision(S.cedula,function(){S.revMes++;rerender();});
+  incrementarRevision(S.cedula,function(nMes,nDia){S.revMes=nMes;S.revDia=nDia;rerender();});
   /* Guardar el reporte completo en Firebase: puntajes + texto analizado + texto humanizado */
   guardarReporte(S.cedula,txt,a,p,hum);
   rerender();
